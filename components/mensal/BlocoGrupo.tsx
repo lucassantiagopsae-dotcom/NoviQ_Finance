@@ -138,6 +138,7 @@ export function BlocoGrupo({
   const setAberto = setEscolhaDoUsuario
 
   return (
+    <>
     <Collapsible asChild open={aberto} onOpenChange={setAberto}>
       <Card size="sm" className="gap-3">
         <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
@@ -273,8 +274,17 @@ export function BlocoGrupo({
         </CardContent>
         </CollapsibleContent>
       </Card>
+    </Collapsible>
 
-      {/* Reusa o LancamentoModal em modo edicao (R1) — nao existe 2o modal. */}
+    {/*
+     * Reusa o LancamentoModal em modo edicao (R1) — nao existe 2o modal.
+     *
+     * ⚠️ FICA FORA do <Collapsible asChild>: `asChild` usa o Slot do Radix, que
+     * exige UM unico filho (React.Children.only). Com o modal como 2o filho, a
+     * tela Mensal inteira quebrava ("React.Children.only expected to receive a
+     * single React element child") e caia no error boundary. É irmao do
+     * Collapsible, nao filho.
+     */}
       <LancamentoModal
         subcontaId={subcontaId}
         categorias={categorias}
@@ -285,6 +295,6 @@ export function BlocoGrupo({
           if (!aberto) setEmEdicao(null)
         }}
       />
-    </Collapsible>
+    </>
   )
 }
