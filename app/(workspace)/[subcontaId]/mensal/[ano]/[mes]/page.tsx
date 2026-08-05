@@ -41,6 +41,7 @@ import {
   formatarMoeda,
   type GrupoCategoria,
 } from "@/lib/calculations"
+import { pesaAteOMes } from "@/lib/cartao"
 import {
   GRUPO_LABEL,
   montarExtratoMensal,
@@ -137,7 +138,7 @@ export default async function ControleMensalPage({
 
   const supabase = await createSupabaseServerClient()
 
-  // Seis queries agregadas (sem N+1). RLS já escopa pela subconta.
+  // Sete queries agregadas (sem N+1). RLS já escopa pela subconta.
   const [
     { data: lancamentosData },
     { data: faturaData },
@@ -145,6 +146,7 @@ export default async function ControleMensalPage({
     { data: categoriasData },
     { data: objetivosData },
     { data: historicoData },
+    { data: historicoCartaoData },
     { data: subcontaData },
   ] = await Promise.all([
     supabase
@@ -199,7 +201,19 @@ export default async function ControleMensalPage({
       // Spec 37: soft delete — lancamento excluido some de toda leitura.
       .is("deleted_at", null)
       .eq("subconta_id", subcontaId)
+      .is("cartao_id", null)
       .lt("data", fimExclusivo),
+    // Histórico das compras de cartão. Spec 38: elas saem do bolso no mês da
+    // FATURA, então não podem entrar pelo filtro de `data` — senão o saldo
+    // acumulado conta o gasto antes de ele existir no caixa. Traz as faturas até
+    // este ano e o recorte fino (mês) fica no `pesaAteOMes` abaixo.
+    supabase
+      .from("lancamentos")
+      .select("valor, categoria_id, grupo, data, cartao_id, ano_fatura, mes_fatura")
+      .is("deleted_at", null)
+      .eq("subconta_id", subcontaId)
+      .not("cartao_id", "is", null)
+      .lte("ano_fatura", ano),
     supabase
       .from("subcontas")
       .select("saldo_inicial")
@@ -216,11 +230,24 @@ export default async function ControleMensalPage({
   const orcamentos = (orcamentosData ?? []) as unknown as OrcamentoRow[]
   const categorias = (categoriasData ?? []) as unknown as CategoriaRow[]
   const objetivos = (objetivosData ?? []) as unknown as ObjetivoRow[]
-  const historico = (historicoData ?? []) as unknown as Array<{
-    valor: number
-    categoria_id: string | null
-    grupo: GrupoCategoria | null
-  }>
+  // Comuns (já recortados pela data na query) + compras de cartão cuja fatura
+  // pesa até este mês. `pesaAteOMes` é o mesmo critério da tela — regra única.
+  const historico = [
+    ...((historicoData ?? []) as unknown as Array<{
+      valor: number
+      categoria_id: string | null
+      grupo: GrupoCategoria | null
+    }>),
+    ...((historicoCartaoData ?? []) as unknown as Array<{
+      valor: number
+      categoria_id: string | null
+      grupo: GrupoCategoria | null
+      data: string
+      cartao_id: string | null
+      ano_fatura: number | null
+      mes_fatura: number | null
+    }>).filter((l) => pesaAteOMes(l, ano, mes)),
+  ]
   const saldoInicial = Number(subcontaData?.saldo_inicial ?? 0)
 
   // Agregação centralizada (mesma fonte do PDF de export — Spec 11).

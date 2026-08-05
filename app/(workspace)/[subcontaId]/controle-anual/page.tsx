@@ -25,6 +25,7 @@ import {
   formatarMoeda,
   type GrupoCategoria,
 } from "@/lib/calculations"
+import { mesDeCaixa } from "@/lib/cartao"
 import { cn } from "@/lib/utils"
 
 /**
@@ -59,6 +60,10 @@ interface LancamentoRow {
   categoria_id: string | null
   /** Grupo do aporte (só quando sem categoria). Spec 24. */
   grupo: GrupoCategoria | null
+  /** Cartão da compra e fatura já resolvida (Spec 38). Nulos = lançamento comum. */
+  cartao_id: string | null
+  ano_fatura: number | null
+  mes_fatura: number | null
   /** Join opcional (null para aportes sem categoria). */
   categorias: { grupo: GrupoCategoria } | null
 }
@@ -91,22 +96,38 @@ export default async function ControleAnualPage({
 
   const supabase = await createSupabaseServerClient()
 
-  // Quatro queries agregadas (sem N+1 por mês). RLS já escopa pela subconta.
+  // Cinco queries agregadas (sem N+1 por mês). RLS já escopa pela subconta.
+  //
+  // Spec 38: compra no cartão pesa no mês da FATURA, não no da compra — então
+  // ela não pode entrar pelo filtro de `data`. Cada recorte vira duas queries
+  // (comuns pela data + cartão pela fatura), como já era feito na tela Mensal.
   const [
     { data: lancamentosData },
+    { data: faturaData },
     { data: orcamentosData },
     { data: carryData },
+    { data: carryFaturaData },
     { data: subcontaData },
   ] = await Promise.all([
     supabase
       // Join NÃO `!inner` para incluir aportes sem categoria (com grupo próprio).
       .from("lancamentos")
-      .select("data, valor, categoria_id, grupo, categorias(grupo)")
+      .select("data, valor, categoria_id, grupo, cartao_id, ano_fatura, mes_fatura, categorias(grupo)")
       // Spec 37: soft delete — lancamento excluido some de toda leitura.
       .is("deleted_at", null)
       .eq("subconta_id", subcontaId)
+      .is("cartao_id", null)
       .gte("data", `${ano}-01-01`)
       .lte("data", `${ano}-12-31`),
+    // Compras de cartão cuja FATURA cai neste ano (a compra pode ser de dezembro
+    // do ano passado).
+    supabase
+      .from("lancamentos")
+      .select("data, valor, categoria_id, grupo, cartao_id, ano_fatura, mes_fatura, categorias(grupo)")
+      .is("deleted_at", null)
+      .eq("subconta_id", subcontaId)
+      .not("cartao_id", "is", null)
+      .eq("ano_fatura", ano),
     supabase
       .from("orcamentos")
       .select("categoria_id, valor_planejado, ano, mes, categorias!inner(grupo)")
@@ -118,7 +139,16 @@ export default async function ControleAnualPage({
       // Spec 37: soft delete — lancamento excluido some de toda leitura.
       .is("deleted_at", null)
       .eq("subconta_id", subcontaId)
+      .is("cartao_id", null)
       .lt("data", `${ano}-01-01`),
+    // Carry do cartão: faturas de anos anteriores.
+    supabase
+      .from("lancamentos")
+      .select("valor, categoria_id, grupo, categorias(grupo)")
+      .is("deleted_at", null)
+      .eq("subconta_id", subcontaId)
+      .not("cartao_id", "is", null)
+      .lt("ano_fatura", ano),
     supabase
       .from("subcontas")
       .select("saldo_inicial")
@@ -126,14 +156,25 @@ export default async function ControleAnualPage({
       .maybeSingle(),
   ])
 
-  const lancamentos = (lancamentosData ?? []) as unknown as LancamentoRow[]
+  const lancamentos = [
+    ...((lancamentosData ?? []) as unknown as LancamentoRow[]),
+    ...((faturaData ?? []) as unknown as LancamentoRow[]),
+  ]
   const orcamentos = (orcamentosData ?? []) as unknown as OrcamentoRow[]
-  const carry = (carryData ?? []) as unknown as Array<{
-    valor: number
-    categoria_id: string | null
-    grupo: GrupoCategoria | null
-    categorias: { grupo: GrupoCategoria } | null
-  }>
+  const carry = [
+    ...((carryData ?? []) as unknown as Array<{
+      valor: number
+      categoria_id: string | null
+      grupo: GrupoCategoria | null
+      categorias: { grupo: GrupoCategoria } | null
+    }>),
+    ...((carryFaturaData ?? []) as unknown as Array<{
+      valor: number
+      categoria_id: string | null
+      grupo: GrupoCategoria | null
+      categorias: { grupo: GrupoCategoria } | null
+    }>),
+  ]
   const saldoInicial = Number(subcontaData?.saldo_inicial ?? 0)
 
   // Realizado: soma de lançamentos por mês/grupo. Grupo vem da categoria ou,
@@ -142,7 +183,8 @@ export default async function ControleAnualPage({
   const realizadoPorMes = agregarRealizadoPorMes(
     lancamentos
       .map((l) => ({
-        mes: Number(l.data.slice(5, 7)),
+        // Cartão entra pelo mês da fatura; o resto, pelo mês da data.
+        mes: mesDeCaixa(l).mes,
         grupo: l.categorias?.grupo ?? l.grupo,
         valor: Number(l.valor),
       }))

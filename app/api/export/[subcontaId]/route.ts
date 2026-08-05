@@ -14,6 +14,7 @@ import {
   type ObjetivoRow,
   type OrcamentoRow,
 } from "@/lib/extrato"
+import { pesaAteOMes } from "@/lib/cartao"
 import type { AnaliseAnamnese } from "@/lib/anamnese"
 import { ExtratoMensalPdf } from "@/components/pdf/ExtratoMensalPdf"
 import { DiagnosticoPdf } from "@/components/pdf/DiagnosticoPdf"
@@ -156,12 +157,18 @@ export async function GET(
       : `${ano}-${String(mes + 1).padStart(2, "0")}-01`
 
   // Mesmas queries da tela mensal (Spec 04). RLS já escopa pela subconta.
+  //
+  // Spec 38: a compra de cartão pesa no mês da FATURA, não no da compra. A tela
+  // Mensal já faz esse recorte; aqui ele precisa ser **idêntico**, senão o PDF
+  // deixa de bater com a tela — que é a garantia central da Spec 11 §4.
   const [
     { data: lancamentosData },
+    { data: faturaData },
     { data: orcamentosData },
     { data: categoriasData },
     { data: objetivosData },
     { data: historicoData },
+    { data: historicoCartaoData },
     { data: subcontaSaldoData },
   ] = await Promise.all([
     supabase
@@ -170,8 +177,18 @@ export async function GET(
       // Spec 37: soft delete — lancamento excluido some de toda leitura.
       .is("deleted_at", null)
       .eq("subconta_id", subcontaId)
+      .is("cartao_id", null)
       .gte("data", inicio)
       .lt("data", fimExclusivo),
+    // Compras de cartão cuja fatura cai neste mês.
+    supabase
+      .from("lancamentos")
+      .select("valor, categoria_id, grupo, objetivo_id")
+      .is("deleted_at", null)
+      .eq("subconta_id", subcontaId)
+      .not("cartao_id", "is", null)
+      .eq("ano_fatura", ano)
+      .eq("mes_fatura", mes),
     supabase
       .from("orcamentos")
       .select("categoria_id, valor_planejado, ano, mes")
@@ -192,7 +209,15 @@ export async function GET(
       // Spec 37: soft delete — lancamento excluido some de toda leitura.
       .is("deleted_at", null)
       .eq("subconta_id", subcontaId)
+      .is("cartao_id", null)
       .lt("data", fimExclusivo),
+    supabase
+      .from("lancamentos")
+      .select("valor, categoria_id, grupo, data, cartao_id, ano_fatura, mes_fatura")
+      .is("deleted_at", null)
+      .eq("subconta_id", subcontaId)
+      .not("cartao_id", "is", null)
+      .lte("ano_fatura", ano),
     supabase
       .from("subcontas")
       .select("saldo_inicial")
@@ -200,15 +225,29 @@ export async function GET(
       .maybeSingle(),
   ])
 
-  const lancamentos = (lancamentosData ?? []) as unknown as LancamentoRow[]
+  const lancamentos = [
+    ...((lancamentosData ?? []) as unknown as LancamentoRow[]),
+    ...((faturaData ?? []) as unknown as LancamentoRow[]),
+  ]
   const orcamentos = (orcamentosData ?? []) as unknown as OrcamentoRow[]
   const categorias = (categoriasData ?? []) as unknown as CategoriaRow[]
   const objetivos = (objetivosData ?? []) as unknown as ObjetivoRow[]
-  const historico = (historicoData ?? []) as unknown as Array<{
-    valor: number
-    categoria_id: string | null
-    grupo: GrupoCategoria | null
-  }>
+  const historico = [
+    ...((historicoData ?? []) as unknown as Array<{
+      valor: number
+      categoria_id: string | null
+      grupo: GrupoCategoria | null
+    }>),
+    ...((historicoCartaoData ?? []) as unknown as Array<{
+      valor: number
+      categoria_id: string | null
+      grupo: GrupoCategoria | null
+      data: string
+      cartao_id: string | null
+      ano_fatura: number | null
+      mes_fatura: number | null
+    }>).filter((l) => pesaAteOMes(l, ano, mes)),
+  ]
   const saldoInicial = Number(subcontaSaldoData?.saldo_inicial ?? 0)
 
   // Mesma agregação da tela → os números do PDF batem com a tela (Spec 11 §4).

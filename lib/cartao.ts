@@ -91,3 +91,60 @@ export function resolverMesFatura(
 export function nomeLinhaCartao(nomeCartao: string): string {
   return `Cartão: ${nomeCartao}`
 }
+
+// ─── Mês de caixa: a ponte entre "data da compra" e "mês que aparece na tela" ──
+
+/**
+ * Os campos de um lançamento que decidem **em que mês ele pesa no caixa**.
+ *
+ * Opcionais porque nem toda query seleciona as colunas de cartão — quem não
+ * seleciona simplesmente cai no comportamento antigo (mês da `data`).
+ */
+export interface LancamentoCaixa {
+  /** `YYYY-MM-DD` — a data da COMPRA (competência). */
+  data: string
+  cartao_id?: string | null
+  ano_fatura?: number | null
+  mes_fatura?: number | null
+}
+
+/**
+ * Mês em que o lançamento **sai do bolso**.
+ *
+ * Compra no cartão pesa no mês da **fatura** (já resolvido e persistido na
+ * gravação — R19.4); qualquer outro lançamento pesa no mês da própria `data`.
+ *
+ * ⚠️ Use isto em **toda** tela que soma dinheiro por mês. A tela Mensal já fazia
+ * essa distinção, mas o Controle Anual, o PDF e o "Saldo em conta" liam só a
+ * `data` — o mesmo gasto de cartão aparecia em meses diferentes dependendo da
+ * tela, sem erro nenhum na interface. Regra em um lugar só para não divergir de
+ * novo.
+ */
+export function mesDeCaixa(lancamento: LancamentoCaixa): MesFatura {
+  if (
+    lancamento.cartao_id &&
+    lancamento.ano_fatura != null &&
+    lancamento.mes_fatura != null
+  ) {
+    return { ano: lancamento.ano_fatura, mes: lancamento.mes_fatura }
+  }
+  // Lê da string, sem `new Date()`: em fuso negativo o construtor UTC retrocede
+  // um dia e jogaria o lançamento do dia 1º para o mês anterior.
+  return {
+    ano: Number(lancamento.data.slice(0, 4)),
+    mes: Number(lancamento.data.slice(5, 7)),
+  }
+}
+
+/**
+ * O lançamento já pesou no caixa até o fim de (`ano`, `mes`)? Base do saldo
+ * acumulado, que soma tudo que já saiu/entrou até o mês exibido.
+ */
+export function pesaAteOMes(
+  lancamento: LancamentoCaixa,
+  ano: number,
+  mes: number
+): boolean {
+  const caixa = mesDeCaixa(lancamento)
+  return caixa.ano < ano || (caixa.ano === ano && caixa.mes <= mes)
+}
