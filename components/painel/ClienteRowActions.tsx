@@ -18,7 +18,8 @@ import {
 import { RenomearContaDialog } from "@/components/workspace/RenomearContaDialog"
 import { ExcluirClienteDialog } from "@/components/painel/ExcluirClienteDialog"
 
-export interface EducadorOpcao {
+/** Destino possível de um cliente: educador **ou** master (inclusive você). */
+export interface GestorOpcao {
   id: string
   nome: string
 }
@@ -35,20 +36,20 @@ export function ClienteRowActions({
   nomeAtual,
   gestorAtualId,
   isMaster,
-  educadores,
+  gestores,
 }: {
   subcontaId: string
   nomeAtual: string
   gestorAtualId: string | null
   isMaster: boolean
-  educadores: EducadorOpcao[]
+  gestores: GestorOpcao[]
 }) {
   const router = useRouter()
   const [movendo, setMovendo] = React.useState(false)
   const [renomearOpen, setRenomearOpen] = React.useState(false)
   const [excluirOpen, setExcluirOpen] = React.useState(false)
 
-  const destinos = educadores.filter((e) => e.id !== gestorAtualId)
+  const destinos = gestores.filter((g) => g.id !== gestorAtualId)
 
   async function mover(novoGestorId: string) {
     setMovendo(true)

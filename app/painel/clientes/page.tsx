@@ -26,7 +26,7 @@ import { CriarClienteModal } from "@/components/painel/CriarClienteModal"
 import { ContaPessoalButton } from "@/components/painel/ContaPessoalButton"
 import {
   ClienteRowActions,
-  type EducadorOpcao,
+  type GestorOpcao,
 } from "@/components/painel/ClienteRowActions"
 import {
   PoolClienteActions,
@@ -54,7 +54,7 @@ function LinhaCliente({
   cliente,
   isMaster,
   gestorNome,
-  educadores,
+  gestores,
 }: {
   cliente: {
     id: string
@@ -63,7 +63,7 @@ function LinhaCliente({
   }
   isMaster: boolean
   gestorNome?: string
-  educadores: EducadorOpcao[]
+  gestores: GestorOpcao[]
 }) {
   return (
     <TableRow>
@@ -86,7 +86,7 @@ function LinhaCliente({
             nomeAtual={cliente.nome}
             gestorAtualId={cliente.gestor_id}
             isMaster={isMaster}
-            educadores={educadores}
+            gestores={gestores}
           />
         </div>
       </TableCell>
@@ -142,41 +142,37 @@ export default async function ClientesPage() {
 
   // Só o master enxerga os gestores (privacidade via RLS): nomes para a coluna
   // "Gestor" + opções de destino do "mover"/"assumir".
+  //
+  // Gestor = educador **ou master** — é exatamente o que `moverCliente` aceita.
+  // Antes esta query filtrava só `educador`, então o master não conseguia passar
+  // um cliente para outro master (nem assumir de volta pelo menu da linha), e a
+  // lista ainda vinha poluída pelos clientes que nasciam marcados como educador.
   const gestorNomePorId = new Map<string, string>()
-  let educadores: EducadorOpcao[] = []
+  const gestores: GestorOpcao[] = []
   if (isMaster) {
-    const { data: educadoresData } = await supabase
+    const { data: gestoresData } = await supabase
       .from("profiles")
-      .select("id, nome, email")
-      .eq("tipo_perfil", "educador")
-    educadores = (educadoresData ?? []).map((e) => ({
-      id: e.id,
-      nome: e.nome?.trim() || e.email || "Sem nome",
-    }))
+      .select("id, nome, email, tipo_perfil")
+      .in("tipo_perfil", ["educador", "master"])
+      .order("nome", { ascending: true })
 
-    const gestorIds = [
-      ...new Set(
-        ativos
-          .map((c) => c.gestor_id)
-          .filter((id): id is string => id !== null)
-      ),
-    ]
-    if (gestorIds.length > 0) {
-      const { data: gestoresData } = await supabase
-        .from("profiles")
-        .select("id, nome, email")
-        .in("id", gestorIds)
-      for (const g of gestoresData ?? []) {
-        gestorNomePorId.set(g.id, g.nome?.trim() || g.email || "Sem nome")
-      }
+    for (const g of gestoresData ?? []) {
+      const nome = g.nome?.trim() || g.email || "Sem nome"
+      // Coluna "Gestor": nome puro. O sufixo abaixo é só para desambiguar o menu.
+      gestorNomePorId.set(g.id, nome)
+      const sufixo =
+        g.id === usuario.id
+          ? " (você)"
+          : g.tipo_perfil === "master"
+            ? " (master)"
+            : ""
+      gestores.push({ id: g.id, nome: `${nome}${sufixo}` })
     }
   }
 
-  // Destinos do "Assumir" do pool: o próprio master + os educadores.
-  const destinosPool: GestorDestino[] = [
-    { id: usuario.id, nome: "Você (master)" },
-    ...educadores,
-  ]
+  // Destinos do "Assumir" do pool: os mesmos gestores (o master já está na
+  // lista, marcado com "(você)") — antes ele era acrescentado à mão e duplicava.
+  const destinosPool: GestorDestino[] = gestores
 
   const totalAtivos = ativos.length
 
@@ -256,7 +252,7 @@ export default async function ClientesPage() {
                               ? gestorNomePorId.get(cliente.gestor_id)
                               : undefined
                           }
-                          educadores={educadores}
+                          gestores={gestores}
                         />
                       ))}
                     </TableBody>
@@ -299,7 +295,7 @@ export default async function ClientesPage() {
                               ? gestorNomePorId.get(cliente.gestor_id)
                               : undefined
                           }
-                          educadores={educadores}
+                          gestores={gestores}
                         />
                       ))}
                     </TableBody>
@@ -332,7 +328,7 @@ export default async function ClientesPage() {
                       key={cliente.id}
                       cliente={cliente}
                       isMaster={false}
-                      educadores={educadores}
+                      gestores={gestores}
                     />
                   ))}
                 </TableBody>

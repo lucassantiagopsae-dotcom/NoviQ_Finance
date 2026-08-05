@@ -162,6 +162,30 @@ export async function criarLoginCliente(
     throw new Error(`Erro ao criar login: ${erroCriacao?.message ?? 'desconhecido'}`)
   }
 
+  // ⚠️ NÃO confie no `app_metadata` acima para definir o perfil.
+  //
+  // O trigger `handle_new_user` lê `raw_app_meta_data` para decidir o
+  // `tipo_perfil`, mas ele dispara no INSERT em `auth.users` — e o GoTrue grava o
+  // `app_metadata` DEPOIS desse insert. Na prática o trigger só enxerga
+  // `{provider, providers}`, cai no fallback `'educador'` da Spec 14 e o cliente
+  // nasce como gestor. Consequências reais (5 clientes em produção assim):
+  // ao logar ele caía no `/onboarding` de educador em vez da própria conta,
+  // conseguia abrir `/painel` e ainda aparecia na lista de "mover para gestor".
+  //
+  // A gravação abaixo é a fonte da verdade do perfil — determinística, sem
+  // depender da ordem interna do GoTrue. Usa a service-role porque `profiles` não
+  // tem policy de UPDATE para um gestor mexer no perfil de outro usuário.
+  const { error: erroPerfil } = await admin
+    .from('profiles')
+    .update({ tipo_perfil: 'cliente', status: 'ativo' })
+    .eq('id', criado.user.id)
+
+  if (erroPerfil) {
+    throw new Error(
+      `Login criado, mas falhou ao marcar o perfil como cliente: ${erroPerfil.message}`
+    )
+  }
+
   const { error: erroVinculo } = await supabase
     .from('subcontas')
     .update({ owner_user_id: criado.user.id })
