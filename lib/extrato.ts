@@ -114,6 +114,14 @@ export interface LancamentoRow {
   /** `YYYY-MM-DD`. */
   data?: string
   descricao?: string | null
+  /** Cartão da compra (Spec 38). Nulo = não foi no cartão. */
+  cartao_id?: string | null
+}
+
+/** Cartão da subconta — só o necessário para rotular o agrupamento. */
+export interface CartaoRow {
+  id: string
+  nome: string
 }
 
 /** Objetivo (id + nome) — para rotular o aporte "Aporte: <nome>". */
@@ -158,6 +166,23 @@ export interface LancamentoDetalhe {
   categoriaId: string | null
   objetivoId: string | null
   grupo: GrupoCategoria | null
+  /** Cartão da compra (Spec 38) — o modal de edição precisa reabrir com ele. */
+  cartaoId: string | null
+}
+
+/**
+ * Despesas de **um cartão** dentro de um bloco (Spec 38 · RF‑21).
+ *
+ * ⚠️ É uma **visão cruzada**, não uma linha do bloco: essas despesas já estão
+ * somadas nas categorias delas (R19.6 — cartão é meio de pagamento, não grupo).
+ * Somar isto ao total do bloco contaria o mesmo gasto duas vezes.
+ */
+export interface ResumoCartao {
+  id: string
+  nome: string
+  /** Soma das despesas deste cartão **neste bloco**. */
+  total: number
+  lancamentos: LancamentoDetalhe[]
 }
 
 /** Uma linha (categoria) de um bloco. Diferença já assinada pela favorabilidade. */
@@ -189,6 +214,12 @@ export interface BlocoExtrato {
   titulo: string
   linhas: LinhaExtrato[]
   total: TotalBloco
+  /**
+   * Despesas do bloco agrupadas por cartão (Spec 38 · RF‑21). Vazio quando não
+   * houve compra no cartão neste grupo. **Não entra no `total`** — ver
+   * {@link ResumoCartao}.
+   */
+  cartoes: ResumoCartao[]
 }
 
 /**
@@ -264,6 +295,7 @@ export function montarExtratoMensal({
   lancamentos,
   orcamentos,
   objetivos = [],
+  cartoes = [],
 }: {
   ano: number
   mes: number
@@ -271,6 +303,8 @@ export function montarExtratoMensal({
   lancamentos: ReadonlyArray<LancamentoRow>
   orcamentos: ReadonlyArray<OrcamentoRow>
   objetivos?: ReadonlyArray<ObjetivoRow>
+  /** Cartões da subconta — sem eles o agrupamento por cartão sai vazio. */
+  cartoes?: ReadonlyArray<CartaoRow>
 }): ExtratoMensal {
   const nomePorId = new Map(categorias.map((c) => [c.id, c.nome]))
   const grupoPorId = new Map(categorias.map((c) => [c.id, c.grupo]))
@@ -337,12 +371,51 @@ export function montarExtratoMensal({
       categoriaId: l.categoria_id,
       objetivoId: l.objetivo_id,
       grupo: l.grupo,
+      cartaoId: l.cartao_id ?? null,
     })
     detalhePorLinha.set(chave, lista)
   }
   // Mais recente primeiro — e o que o usuario acabou de lancar.
   for (const lista of detalhePorLinha.values()) {
     lista.sort((a, b) => b.data.localeCompare(a.data))
+  }
+
+  // Spec 38 · RF‑21: as mesmas despesas, recortadas por CARTÃO em vez de por
+  // categoria. Visão cruzada — reusa os detalhes já indexados acima, sem query
+  // nova e sem alterar nenhum total.
+  const nomeCartaoPorId = new Map(cartoes.map((c) => [c.id, c.nome]))
+  const cartoesPorGrupo = new Map<GrupoCategoria, Map<string, ResumoCartao>>()
+  for (const l of lancamentos) {
+    if (!l.id || !l.data || !l.cartao_id) continue
+    // O cartão só existe em despesa, que sempre tem categoria (R19.6).
+    const grupo = l.categoria_id ? grupoPorId.get(l.categoria_id) : undefined
+    if (!grupo) continue
+
+    const porCartao = cartoesPorGrupo.get(grupo) ?? new Map<string, ResumoCartao>()
+    const atual = porCartao.get(l.cartao_id) ?? {
+      id: l.cartao_id,
+      nome: nomeCartaoPorId.get(l.cartao_id) ?? "Cartão",
+      total: 0,
+      lancamentos: [],
+    }
+    atual.total += Number(l.valor)
+    atual.lancamentos.push({
+      id: l.id,
+      data: l.data,
+      descricao: l.descricao ?? null,
+      valor: Number(l.valor),
+      categoriaId: l.categoria_id,
+      objetivoId: l.objetivo_id,
+      grupo: l.grupo,
+      cartaoId: l.cartao_id,
+    })
+    porCartao.set(l.cartao_id, atual)
+    cartoesPorGrupo.set(grupo, porCartao)
+  }
+  for (const porCartao of cartoesPorGrupo.values()) {
+    for (const resumo of porCartao.values()) {
+      resumo.lancamentos.sort((a, b) => b.data.localeCompare(a.data))
+    }
   }
 
   const saldos = totalizarPorGrupo(categoriasAgregadas)
@@ -400,6 +473,9 @@ export function montarExtratoMensal({
         realizado,
         diferenca: diferencaFavoravel(grupo, planejado, realizado),
       },
+      cartoes: [...(cartoesPorGrupo.get(grupo)?.values() ?? [])].sort(
+        (a, b) => b.total - a.total
+      ),
     }
   })
 

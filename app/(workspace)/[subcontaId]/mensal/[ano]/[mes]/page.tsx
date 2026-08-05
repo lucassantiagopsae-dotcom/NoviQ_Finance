@@ -148,6 +148,7 @@ export default async function ControleMensalPage({
     { data: historicoData },
     { data: historicoCartaoData },
     { data: subcontaData },
+    { data: cartoesData },
   ] = await Promise.all([
     supabase
       .from("lancamentos")
@@ -219,6 +220,14 @@ export default async function ControleMensalPage({
       .select("saldo_inicial")
       .eq("id", subcontaId)
       .maybeSingle(),
+    // Cartões ativos: alimentam o toggle do lançamento e o agrupamento por
+    // cartão nos blocos (Spec 38 · RF‑19/RF‑21).
+    supabase
+      .from("cartoes")
+      .select("id, nome, dia_fechamento, dia_vencimento")
+      .eq("subconta_id", subcontaId)
+      .is("deleted_at", null)
+      .order("nome"),
   ])
 
   // Um mes = lancamentos comuns (pela data) + compras de cartao cuja fatura
@@ -249,6 +258,18 @@ export default async function ControleMensalPage({
     }>).filter((l) => pesaAteOMes(l, ano, mes)),
   ]
   const saldoInicial = Number(subcontaData?.saldo_inicial ?? 0)
+  const cartoesRows = (cartoesData ?? []) as unknown as Array<{
+    id: string
+    nome: string
+    dia_fechamento: number
+    dia_vencimento: number
+  }>
+  const cartoes = cartoesRows.map((c) => ({
+    id: c.id,
+    nome: c.nome,
+    diaFechamento: c.dia_fechamento,
+    diaVencimento: c.dia_vencimento,
+  }))
 
   // Agregação centralizada (mesma fonte do PDF de export — Spec 11).
   const extrato = montarExtratoMensal({
@@ -258,6 +279,7 @@ export default async function ControleMensalPage({
     lancamentos,
     orcamentos,
     objetivos,
+    cartoes: cartoesRows,
   })
 
   // Planejado vigente por categoria (override do mês × recorrente herdado) —
@@ -315,6 +337,7 @@ export default async function ControleMensalPage({
             subcontaId={subcontaId}
             categorias={categoriasLancaveis}
             objetivos={objetivos.map((o) => ({ id: o.id, nome: o.nome }))}
+            cartoes={cartoes}
           />
         </div>
       </div>
@@ -356,9 +379,11 @@ export default async function ControleMensalPage({
             icone={renderIcone(bloco.grupo)}
             linhas={bloco.linhas}
             total={bloco.total}
+            cartoesDoBloco={bloco.cartoes}
             subcontaId={subcontaId}
             categorias={categoriasLancaveis}
             objetivos={objetivos.map((o) => ({ id: o.id, nome: o.nome }))}
+            cartoes={cartoes}
           />
         ))}
       </div>

@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { ChevronDown } from "lucide-react"
+import { ChevronDown, CreditCard } from "lucide-react"
 
 import {
   Collapsible,
@@ -29,11 +29,12 @@ import { cn } from "@/lib/utils"
 
 import {
   LancamentoModal,
+  type CartaoOption,
   type CategoriaOption,
   type LancamentoEmEdicao,
   type ObjetivoOption,
 } from "@/components/lancamento/LancamentoModal"
-import type { LancamentoDetalhe } from "@/lib/extrato"
+import type { LancamentoDetalhe, ResumoCartao } from "@/lib/extrato"
 import { ListaLancamentos } from "./ListaLancamentos"
 import { corTom, descreverDiferenca, semaforoLinha } from "./financeiro-ui"
 
@@ -75,10 +76,17 @@ export interface BlocoGrupoProps {
   linhas: ReadonlyArray<LinhaBloco>
   /** Totais do bloco. */
   total: { planejado: number; realizado: number; diferenca: number }
+  /**
+   * Despesas do bloco agrupadas por cartão (Spec 38 · RF‑21) — visão cruzada,
+   * **já contida** nas linhas acima. Não somar ao total.
+   */
+  cartoesDoBloco?: ReadonlyArray<ResumoCartao>
   /** Contexto para editar um lançamento sem sair da tela (Spec 37). */
   subcontaId: string
   categorias: CategoriaOption[]
   objetivos: ObjetivoOption[]
+  /** Cartões da conta — o modal de edição precisa da lista. */
+  cartoes?: CartaoOption[]
 }
 
 /** Célula numérica padrão (mono, tabular, alinhada à direita). */
@@ -118,13 +126,30 @@ export function BlocoGrupo({
   icone,
   linhas,
   total,
+  cartoesDoBloco = [],
   subcontaId,
   categorias,
   objetivos,
+  cartoes = [],
 }: BlocoGrupoProps) {
   // Drill-down: qual linha esta expandida e qual lancamento esta em edicao.
   const [linhaAberta, setLinhaAberta] = React.useState<string | null>(null)
+  const [cartaoAberto, setCartaoAberto] = React.useState<string | null>(null)
   const [emEdicao, setEmEdicao] = React.useState<LancamentoEmEdicao | null>(null)
+
+  /** Abre o modal de edição a partir de qualquer drill-down (categoria ou cartão). */
+  const abrirEdicao = React.useCallback((l: LancamentoDetalhe) => {
+    setEmEdicao({
+      id: l.id,
+      valor: l.valor,
+      data: l.data,
+      descricao: l.descricao,
+      categoriaId: l.categoriaId,
+      objetivoId: l.objetivoId,
+      grupo: l.grupo,
+      cartaoId: l.cartaoId,
+    })
+  }, [])
   const resumoTotal = descreverDiferenca(grupo, total.planejado, total.realizado)
   const isMobile = useIsMobile()
   // Estado **derivado**, sem efeito: enquanto o usuário não mexer, o padrão
@@ -240,17 +265,7 @@ export function BlocoGrupo({
                           <ListaLancamentos
                             subcontaId={subcontaId}
                             lancamentos={linha.lancamentos}
-                            onEditar={(l) =>
-                              setEmEdicao({
-                                id: l.id,
-                                valor: l.valor,
-                                data: l.data,
-                                descricao: l.descricao,
-                                categoriaId: l.categoriaId,
-                                objetivoId: l.objetivoId,
-                                grupo: l.grupo,
-                              })
-                            }
+                            onEditar={abrirEdicao}
                           />
                         </TableCell>
                       </TableRow>
@@ -271,6 +286,70 @@ export function BlocoGrupo({
             </TableFooter>
           </Table>
         )}
+
+        {/* Spec 38 · RF‑21 — as mesmas despesas vistas por cartão.
+            É uma visão CRUZADA: cada gasto já está na categoria dele acima
+            (cartão é meio de pagamento, não grupo). Fica fora da tabela e
+            depois do Total justamente para não parecer uma linha somável. */}
+        {cartoesDoBloco.length > 0 && (
+          <div className="mt-4 space-y-1 border-t border-border pt-3">
+            <p className="text-xs text-muted-foreground">
+              Por cartão — já incluído nos valores acima
+            </p>
+            <ul className="divide-y divide-border">
+              {cartoesDoBloco.map((cartao) => {
+                const expandido = cartaoAberto === cartao.id
+                return (
+                  <li key={cartao.id}>
+                    <button
+                      type="button"
+                      className={cn(
+                        "flex w-full items-center gap-1.5 py-2 text-left text-sm",
+                        "outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+                        // Alvo de toque ≥44px no mobile, como o resto da tela.
+                        "min-h-11 md:min-h-0"
+                      )}
+                      aria-expanded={expandido}
+                      onClick={() =>
+                        setCartaoAberto(expandido ? null : cartao.id)
+                      }
+                    >
+                      <ChevronDown
+                        className={cn(
+                          "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                          expandido ? "" : "-rotate-90"
+                        )}
+                        aria-hidden
+                      />
+                      <CreditCard
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden
+                      />
+                      <span className="min-w-0 flex-1 truncate">
+                        {cartao.nome}
+                        <span className="ml-1 text-xs text-muted-foreground">
+                          ({cartao.lancamentos.length})
+                        </span>
+                      </span>
+                      <span className="shrink-0 font-mono tabular-nums">
+                        {formatarMoeda(cartao.total)}
+                      </span>
+                    </button>
+                    {expandido && (
+                      <div className="bg-muted/30">
+                        <ListaLancamentos
+                          subcontaId={subcontaId}
+                          lancamentos={cartao.lancamentos}
+                          onEditar={abrirEdicao}
+                        />
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        )}
         </CardContent>
         </CollapsibleContent>
       </Card>
@@ -289,6 +368,7 @@ export function BlocoGrupo({
         subcontaId={subcontaId}
         categorias={categorias}
         objetivos={objetivos}
+        cartoes={cartoes}
         lancamento={emEdicao}
         open={emEdicao !== null}
         onOpenChange={(aberto) => {

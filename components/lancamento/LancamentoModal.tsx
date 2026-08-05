@@ -47,6 +47,8 @@ import {
 } from "@/components/ui/select"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
+import { Switch } from "@/components/ui/switch"
+import { resolverMesFatura } from "@/lib/cartao"
 
 type GrupoCategoria = Database["public"]["Enums"]["grupo_categoria"]
 type TipoLancamento = Database["public"]["Enums"]["tipo_lancamento"]
@@ -62,10 +64,20 @@ export interface ObjetivoOption {
   nome: string
 }
 
+/** Cartão disponível para pagar uma despesa (Spec 38 · RF‑19). */
+export interface CartaoOption {
+  id: string
+  nome: string
+  diaFechamento: number
+  diaVencimento: number
+}
+
 interface LancamentoModalProps {
   subcontaId: string
   categorias: CategoriaOption[]
   objetivos: ObjetivoOption[]
+  /** Cartões da subconta. Vazio = a seção de cartão nem aparece. */
+  cartoes?: CartaoOption[]
   /** Gatilho customizado. Se ausente, usa o botão "Novo lançamento" padrão. */
   trigger?: React.ReactNode
   /**
@@ -89,6 +101,8 @@ export interface LancamentoEmEdicao {
   categoriaId: string | null
   objetivoId: string | null
   grupo: GrupoCategoria | null
+  /** Cartão da compra, quando houver (Spec 38). */
+  cartaoId?: string | null
 }
 
 const TABS: ReadonlyArray<{ value: TipoLancamento; label: string }> = [
@@ -100,6 +114,22 @@ const TABS: ReadonlyArray<{ value: TipoLancamento; label: string }> = [
 /** Grupos de categoria de uma despesa — também as opções do filtro Fixa/Variável/Investimento. */
 const GRUPOS_DESPESA: ReadonlyArray<Extract<GrupoCategoria, "fixa" | "variavel" | "investimento">> =
   ["fixa", "variavel", "investimento"]
+
+/** Nomes dos meses — só para a prévia "cai na fatura de …". */
+const MESES_NOMES = [
+  "janeiro",
+  "fevereiro",
+  "março",
+  "abril",
+  "maio",
+  "junho",
+  "julho",
+  "agosto",
+  "setembro",
+  "outubro",
+  "novembro",
+  "dezembro",
+] as const
 
 /** Data de hoje no formato AAAA-MM-DD (fuso local). */
 function hojeISO(): string {
@@ -121,6 +151,9 @@ const formSchema = z
     // Filtro Fixa/Variável/Investimento da aba Despesa: só restringe a lista de
     // categorias (o grupo real do lançamento vem da categoria escolhida).
     classificacaoDespesa: z.enum(["fixa", "variavel", "investimento"]).optional(),
+    // Spec 38 · RF‑19 — "foi no cartão?" + qual cartão.
+    noCartao: z.boolean().optional(),
+    cartaoId: z.string().optional(),
     data: z.string().min(1, "Informe a data."),
     descricao: z.string().optional(),
     observacao: z.string().optional(),
@@ -156,6 +189,15 @@ const formSchema = z
         message: "Selecione uma categoria.",
       })
     }
+    // Marcou "foi no cartão" mas não escolheu qual: sem isso não há como
+    // resolver a fatura, e a despesa cairia no mês errado silenciosamente.
+    if (val.tipo === "despesa" && val.noCartao && !val.cartaoId) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["cartaoId"],
+        message: "Selecione o cartão.",
+      })
+    }
   })
 
 type FormValues = z.infer<typeof formSchema>
@@ -173,6 +215,7 @@ export function LancamentoModal({
   subcontaId,
   categorias,
   objetivos,
+  cartoes = [],
   trigger,
   lancamento = null,
   open: openProp,
@@ -240,6 +283,8 @@ export function LancamentoModal({
           : undefined,
       classificacaoDespesa:
         grupoCategoria && grupoCategoria !== "renda" ? grupoCategoria : "fixa",
+      noCartao: !!lancamento.cartaoId,
+      cartaoId: lancamento.cartaoId ?? "",
       data: lancamento.data,
       descricao: lancamento.descricao ?? "",
       observacao: "",
@@ -250,6 +295,31 @@ export function LancamentoModal({
 
   const tipo = form.watch("tipo")
   const classificacaoDespesa = form.watch("classificacaoDespesa") ?? "fixa"
+  const noCartao = form.watch("noCartao") ?? false
+  const cartaoIdSelecionado = form.watch("cartaoId")
+  const dataCompra = form.watch("data")
+
+  /**
+   * Prévia do mês da fatura — a regra de fechamento não é óbvia (comprar no dia
+   * do fechamento já joga para a próxima), então a tela mostra o resultado em
+   * vez de deixar o usuário descobrir depois que a despesa "sumiu" do mês.
+   *
+   * Usa a MESMA função pura do servidor: se a prévia e a gravação divergirem, é
+   * bug — não há uma segunda regra escrita aqui.
+   */
+  const previsaoFatura = React.useMemo(() => {
+    if (tipo !== "despesa" || !noCartao || !cartaoIdSelecionado || !dataCompra) {
+      return null
+    }
+    const cartao = cartoes.find((c) => c.id === cartaoIdSelecionado)
+    if (!cartao || !/^\d{4}-\d{2}-\d{2}$/.test(dataCompra)) return null
+    const { ano, mes } = resolverMesFatura(
+      dataCompra,
+      cartao.diaFechamento,
+      cartao.diaVencimento
+    )
+    return `${MESES_NOMES[mes - 1]} de ${ano}`
+  }, [tipo, noCartao, cartaoIdSelecionado, dataCompra, cartoes])
 
   const categoriasDaAba = React.useMemo(() => {
     if (tipo === "receita") return categorias.filter((c) => c.grupo === "renda")
@@ -286,6 +356,8 @@ export function LancamentoModal({
       objetivoId: "",
       grupo: undefined,
       classificacaoDespesa: "fixa",
+      noCartao: false,
+      cartaoId: "",
       data: hojeISO(),
       descricao: "",
       observacao: "",
@@ -331,6 +403,12 @@ export function LancamentoModal({
       observacao: values.observacao?.trim() || undefined,
     }
 
+    // Só é compra no cartão se o toggle estiver ligado E houver cartão escolhido.
+    const cartaoId =
+      values.tipo === "despesa" && values.noCartao && values.cartaoId
+        ? values.cartaoId
+        : null
+
     let payload: CriarLancamentoInput
     if (values.tipo === "objetivo") {
       payload = {
@@ -342,7 +420,12 @@ export function LancamentoModal({
     } else if (values.tipo === "receita") {
       payload = { tipo: "receita", categoriaId: values.categoriaId!, ...base }
     } else {
-      payload = { tipo: "despesa", categoriaId: values.categoriaId!, ...base }
+      payload = {
+        tipo: "despesa",
+        categoriaId: values.categoriaId!,
+        cartaoId,
+        ...base,
+      }
     }
 
     setEnviando(true)
@@ -356,6 +439,9 @@ export function LancamentoModal({
           categoriaId: values.tipo === "objetivo" ? null : values.categoriaId!,
           objetivoId: values.tipo === "objetivo" ? values.objetivoId! : null,
           grupo: values.tipo === "objetivo" ? values.grupo! : null,
+          // Sempre explícito: `null` também é uma decisão (tirou do cartão), e a
+          // action re-resolve a fatura a partir de (cartão × data).
+          cartaoId,
         })
       } else {
         await criarLancamento(subcontaId, payload)
@@ -631,16 +717,97 @@ export function LancamentoModal({
                     </FormItem>
                   )}
                 />
+                {/* Cartão de crédito (Spec 38 · RF‑19) — só despesa, e só se a
+                    conta tiver cartão cadastrado. O cartão é MEIO DE PAGAMENTO:
+                    a despesa continua no bloco da categoria acima (R19.6); o que
+                    ele muda é em que MÊS ela aparece. */}
+                {tipo === "despesa" && cartoes.length > 0 && (
+                  <div className="space-y-3 rounded-lg border border-border p-3">
+                    <FormField
+                      control={form.control}
+                      name="noCartao"
+                      render={({ field }) => (
+                        <FormItem className="flex items-center justify-between gap-3 space-y-0">
+                          <FormLabel className="font-normal">
+                            Foi no cartão de crédito?
+                          </FormLabel>
+                          <FormControl>
+                            <Switch
+                              checked={field.value ?? false}
+                              onCheckedChange={(marcado) => {
+                                field.onChange(marcado)
+                                // Desmarcar limpa a escolha: evita mandar um
+                                // cartaoId órfão se o usuário voltar atrás.
+                                if (!marcado) {
+                                  form.setValue("cartaoId", "")
+                                  form.clearErrors("cartaoId")
+                                }
+                              }}
+                            />
+                          </FormControl>
+                        </FormItem>
+                      )}
+                    />
+
+                    {noCartao && (
+                      <>
+                        <FormField
+                          control={form.control}
+                          name="cartaoId"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>Cartão</FormLabel>
+                              <Select
+                                onValueChange={field.onChange}
+                                value={field.value}
+                              >
+                                <FormControl>
+                                  <SelectTrigger
+                                    className="w-full"
+                                    aria-invalid={!!form.formState.errors.cartaoId}
+                                  >
+                                    <SelectValue placeholder="Selecione o cartão" />
+                                  </SelectTrigger>
+                                </FormControl>
+                                <SelectContent>
+                                  {cartoes.map((c) => (
+                                    <SelectItem key={c.id} value={c.id}>
+                                      {c.nome}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+
+                        {previsaoFatura && (
+                          <p className="text-xs text-muted-foreground">
+                            Entra na fatura de{" "}
+                            <strong className="text-foreground">
+                              {previsaoFatura}
+                            </strong>{" "}
+                            — é nesse mês que ela aparece no Controle Mensal.
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
               </>
             )}
 
-            {/* Data — default hoje */}
+            {/* Data — default hoje. Com cartão ela é a data da COMPRA, não a do
+                pagamento: a fatura é derivada dela (R19.5). */}
             <FormField
               control={form.control}
               name="data"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>Data</FormLabel>
+                  <FormLabel>
+                    {tipo === "despesa" && noCartao ? "Data da compra" : "Data"}
+                  </FormLabel>
                   <FormControl>
                     <Input type="date" {...field} />
                   </FormControl>

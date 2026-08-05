@@ -67,12 +67,51 @@ export type Database = {
           },
         ]
       }
+      cartoes: {
+        Row: {
+          created_at: string
+          deleted_at: string | null
+          dia_fechamento: number
+          dia_vencimento: number
+          id: string
+          nome: string
+          subconta_id: string
+        }
+        Insert: {
+          created_at?: string
+          deleted_at?: string | null
+          dia_fechamento: number
+          dia_vencimento: number
+          id?: string
+          nome: string
+          subconta_id: string
+        }
+        Update: {
+          created_at?: string
+          deleted_at?: string | null
+          dia_fechamento?: number
+          dia_vencimento?: number
+          id?: string
+          nome?: string
+          subconta_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "cartoes_subconta_id_fkey"
+            columns: ["subconta_id"]
+            isOneToOne: false
+            referencedRelation: "subcontas"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       categorias: {
         Row: {
           grupo: Database["public"]["Enums"]["grupo_categoria"]
           id: string
           is_default: boolean
           nome: string
+          objetivo_id: string | null
           ordem: number
           subconta_id: string
         }
@@ -81,6 +120,7 @@ export type Database = {
           id?: string
           is_default?: boolean
           nome: string
+          objetivo_id?: string | null
           ordem?: number
           subconta_id: string
         }
@@ -89,10 +129,18 @@ export type Database = {
           id?: string
           is_default?: boolean
           nome?: string
+          objetivo_id?: string | null
           ordem?: number
           subconta_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "categorias_objetivo_id_fkey"
+            columns: ["objetivo_id"]
+            isOneToOne: false
+            referencedRelation: "objetivos"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "categorias_subconta_id_fkey"
             columns: ["subconta_id"]
@@ -145,13 +193,17 @@ export type Database = {
       }
       lancamentos: {
         Row: {
+          ano_fatura: number | null
+          cartao_id: string | null
           categoria_id: string | null
           created_at: string
           created_by_user_id: string
           data: string
+          deleted_at: string | null
           descricao: string | null
           grupo: Database["public"]["Enums"]["grupo_categoria"] | null
           id: string
+          mes_fatura: number | null
           objetivo_id: string | null
           observacao: string | null
           subconta_id: string
@@ -159,13 +211,17 @@ export type Database = {
           valor: number
         }
         Insert: {
+          ano_fatura?: number | null
+          cartao_id?: string | null
           categoria_id?: string | null
           created_at?: string
           created_by_user_id?: string
           data?: string
+          deleted_at?: string | null
           descricao?: string | null
           grupo?: Database["public"]["Enums"]["grupo_categoria"] | null
           id?: string
+          mes_fatura?: number | null
           objetivo_id?: string | null
           observacao?: string | null
           subconta_id: string
@@ -173,13 +229,17 @@ export type Database = {
           valor: number
         }
         Update: {
+          ano_fatura?: number | null
+          cartao_id?: string | null
           categoria_id?: string | null
           created_at?: string
           created_by_user_id?: string
           data?: string
+          deleted_at?: string | null
           descricao?: string | null
           grupo?: Database["public"]["Enums"]["grupo_categoria"] | null
           id?: string
+          mes_fatura?: number | null
           objetivo_id?: string | null
           observacao?: string | null
           subconta_id?: string
@@ -187,6 +247,13 @@ export type Database = {
           valor?: number
         }
         Relationships: [
+          {
+            foreignKeyName: "lancamentos_cartao_id_fkey"
+            columns: ["cartao_id"]
+            isOneToOne: false
+            referencedRelation: "cartoes"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "lancamentos_categoria_id_fkey"
             columns: ["categoria_id"]
@@ -255,6 +322,7 @@ export type Database = {
           created_at: string
           id: string
           mes: number | null
+          origem: Database["public"]["Enums"]["origem_orcamento"]
           subconta_id: string
           valor_planejado: number
         }
@@ -264,6 +332,7 @@ export type Database = {
           created_at?: string
           id?: string
           mes?: number | null
+          origem?: Database["public"]["Enums"]["origem_orcamento"]
           subconta_id: string
           valor_planejado: number
         }
@@ -273,6 +342,7 @@ export type Database = {
           created_at?: string
           id?: string
           mes?: number | null
+          origem?: Database["public"]["Enums"]["origem_orcamento"]
           subconta_id?: string
           valor_planejado?: number
         }
@@ -441,6 +511,7 @@ export type Database = {
       categoria_investimento: "renda_fixa" | "renda_variavel" | "multimercado"
       finalidade_patrimonio: "reserva" | "patrimonio"
       grupo_categoria: "renda" | "fixa" | "variavel" | "investimento"
+      origem_orcamento: "manual" | "objetivo"
       status_anamnese: "enviada" | "preenchida"
       status_perfil: "ativo" | "pendente" | "inativo"
       tipo_lancamento: "despesa" | "receita" | "objetivo"
@@ -577,6 +648,7 @@ export const Constants = {
       categoria_investimento: ["renda_fixa", "renda_variavel", "multimercado"],
       finalidade_patrimonio: ["reserva", "patrimonio"],
       grupo_categoria: ["renda", "fixa", "variavel", "investimento"],
+      origem_orcamento: ["manual", "objetivo"],
       status_anamnese: ["enviada", "preenchida"],
       status_perfil: ["ativo", "pendente", "inativo"],
       tipo_lancamento: ["despesa", "receita", "objetivo"],

@@ -68,6 +68,9 @@ const editarLancamentoSchema = z.object({
   objetivoId: z.string().uuid().nullable().optional(),
   // Só faz sentido sem categoria (aporte); a constraint do banco é a barreira final.
   grupo: z.enum(['fixa', 'variavel', 'investimento']).nullable().optional(),
+  // Spec 38: trocar (ou tirar) o cartão re-resolve o mês da fatura. `null`
+  // explícito = deixou de ser compra no cartão.
+  cartaoId: z.string().uuid('Cartão inválido.').nullable().optional(),
   data: dataSchema.optional(),
   descricao: textoOpcional,
   observacao: textoOpcional,
@@ -114,7 +117,8 @@ function revalidarTelasFinanceiras(): void {
  *   `fixa`/`variavel`/`investimento`. Objetivo grava `objetivo_id` (categoria
  *   opcional/nula).
  * - `created_by_user_id` é preenchido pelo default da coluna (`auth.uid()`).
- * - **Sem** campo de cartão/conta (decisão #2).
+ * - **Despesa aceita cartão** (Spec 38, revertendo a decisão #2 do MVP): o cartão
+ *   é meio de pagamento, não grupo — muda só EM QUE MÊS a despesa aparece.
  */
 export async function criarLancamento(
   subcontaId: string,
@@ -240,6 +244,57 @@ export async function editarLancamento(
   if (dadosValidados.data !== undefined) patch.data = dadosValidados.data
   if (dadosValidados.descricao !== undefined) patch.descricao = dadosValidados.descricao || null
   if (dadosValidados.observacao !== undefined) patch.observacao = dadosValidados.observacao || null
+
+  // Spec 38: a fatura é derivada de (cartão × data da compra). Se qualquer um
+  // dos dois muda na edição, ela precisa ser re-resolvida — senão corrigir a
+  // data de uma compra deixa a despesa pendurada no mês da fatura antiga.
+  //
+  // Isto NÃO contradiz a R19.4: lá o proibido é mexer no `dia_fechamento` do
+  // cartão e remanejar lançamentos passados em massa. Aqui o usuário está
+  // editando este lançamento, de propósito.
+  const mexeuNoCartao = dadosValidados.cartaoId !== undefined
+  const mexeuNaData = dadosValidados.data !== undefined
+  if (mexeuNoCartao || mexeuNaData) {
+    const { data: atual } = await supabase
+      .from('lancamentos')
+      .select('data, cartao_id')
+      .eq('id', lancId)
+      .eq('subconta_id', id)
+      .maybeSingle()
+    if (!atual) {
+      throw new Error('Lançamento não encontrado ou sem acesso.')
+    }
+
+    const cartaoEfetivo = mexeuNoCartao ? dadosValidados.cartaoId! : atual.cartao_id
+    const dataEfetiva = dadosValidados.data ?? atual.data
+
+    if (cartaoEfetivo) {
+      const { data: cartao } = await supabase
+        .from('cartoes')
+        .select('dia_fechamento, dia_vencimento')
+        .eq('id', cartaoEfetivo)
+        .eq('subconta_id', id)
+        .is('deleted_at', null)
+        .maybeSingle()
+      if (!cartao) {
+        throw new Error('Cartão não encontrado nesta conta.')
+      }
+      const fatura = resolverMesFatura(
+        dataEfetiva,
+        cartao.dia_fechamento,
+        cartao.dia_vencimento
+      )
+      patch.cartao_id = cartaoEfetivo
+      patch.ano_fatura = fatura.ano
+      patch.mes_fatura = fatura.mes
+    } else {
+      // Deixou de ser compra no cartão: volta a valer o mês da `data`. Os três
+      // campos caem juntos por causa da constraint de tudo-ou-nada.
+      patch.cartao_id = null
+      patch.ano_fatura = null
+      patch.mes_fatura = null
+    }
+  }
 
   const { error } = await supabase
     .from('lancamentos')
