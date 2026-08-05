@@ -10,7 +10,28 @@ versionamento segue o [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
-- (nada ainda — as próximas mudanças entram aqui antes de virarem uma versão)
+### Adicionado
+
+- **Cartões de crédito (Spec 38):** cadastro na aba **Categorias** (nome, dia de
+  fechamento e dia de vencimento), toggle **"Foi no cartão de crédito?"** na aba
+  Despesa do lançamento e **drill-down por cartão** dentro de cada bloco do
+  Controle Mensal. A compra entra no mês da **fatura**, não no da compra — o
+  modal mostra a prévia ("entra na fatura de setembro") antes de salvar, porque a
+  regra não é óbvia: comprar no dia do fechamento já vai para a próxima.
+  Excluir um cartão **não apaga** as despesas dele.
+
+### Corrigido
+
+- **Cliente entrava no sistema como gestor:** contas de cliente criadas pelo
+  painel nasciam com perfil de *educador*. Ao logar, o cliente caía no
+  onboarding de educador em vez da própria conta, conseguia abrir o painel de
+  gestão e aparecia na lista de "mover para gestor". Cinco contas em produção
+  estavam assim e foram corrigidas.
+- **Master não conseguia passar um cliente para outro master:** a lista de
+  destino do "mover para gestor" só trazia educadores.
+- **Despesa de cartão aparecia em meses diferentes conforme a tela:** o Controle
+  Anual, o PDF e o "Saldo em conta" somavam pela data da compra, enquanto a tela
+  Mensal já usava o mês da fatura. Agora as quatro leituras concordam.
 
 ## [0.12.0] - 2026-06-24
 
